@@ -1,0 +1,1039 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tablero SCADA - Monitoreo de Fallas de Planta</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- FontAwesome Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- PapaParse para procesamiento CSV de respaldo -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+    <!-- Google Fonts: Orbitron & Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800;900&family=Orbitron:wght@700;900&display=swap" rel="stylesheet">
+
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #070a11;
+            color: #f1f5f9;
+            overflow-x: hidden;
+        }
+
+        .font-digital {
+            font-family: 'Orbitron', monospace;
+        }
+
+        /* Rejilla SCADA industrial de fondo */
+        .scada-bg {
+            background-image: 
+                radial-gradient(circle at 50% 50%, rgba(15, 23, 42, 0.85) 0%, rgba(7, 10, 17, 1) 100%),
+                linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+            background-size: 100% 100%, 40px 40px, 40px 40px;
+        }
+
+        /* Tarjeta con Alerta Neón Titilante */
+        @keyframes pulse-alarm {
+            0%, 100% {
+                border-color: #ef4444;
+                box-shadow: 0 0 25px rgba(239, 68, 68, 0.65), inset 0 0 15px rgba(239, 68, 68, 0.2);
+            }
+            50% {
+                border-color: #7f1d1d;
+                box-shadow: 0 0 8px rgba(239, 68, 68, 0.2), inset 0 0 5px rgba(0, 0, 0, 0.5);
+            }
+        }
+
+        .alarm-card {
+            animation: pulse-alarm 2s infinite ease-in-out;
+            background: linear-gradient(135deg, rgba(35, 10, 18, 0.95) 0%, rgba(15, 23, 42, 0.95) 100%);
+        }
+
+        /* Resplandor Verde para Planta OK */
+        .status-ok {
+            box-shadow: 0 0 30px rgba(16, 185, 129, 0.15);
+            border: 1px solid rgba(16, 185, 129, 0.3);
+        }
+
+        /* Banner de audio desactivado */
+        @keyframes banner-blink {
+            0%, 100% { background-color: #b91c1c; }
+            50% { background-color: #d97706; }
+        }
+        .audio-prompt {
+            animation: banner-blink 1.5s infinite;
+        }
+    </style>
+</head>
+<body class="scada-bg min-h-screen flex flex-col justify-between p-4 md:p-6 select-none">
+
+    <!-- HEADER SCADA SUPERIOR -->
+    <header class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 mb-6 shadow-2xl backdrop-blur flex flex-wrap justify-between items-center gap-4">
+        <!-- Título e Identificación de Planta -->
+        <div class="flex items-center space-x-4">
+            <div class="w-14 h-14 bg-white border border-slate-200 rounded-xl flex items-center justify-center p-1.5 shadow-md overflow-hidden">
+                <img src="https://i.ibb.co/9mSC6XZc/Imagen1.png" alt="Alimentos Rio de Oro" class="w-full h-full object-contain" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+                <div class="w-full h-full bg-red-600/20 border border-red-500/50 rounded-lg flex items-center justify-center text-red-500 text-xl hidden">
+                    <i class="fa-solid fa-industry"></i>
+                </div>
+            </div>
+            <div>
+                <h1 class="text-2xl md:text-3xl font-black tracking-wider text-slate-100 uppercase">
+                    GESTIÓN DE MANTENIMIENTO 360 <span class="text-red-500">SCADA</span>
+                </h1>
+                <p class="text-xs md:text-sm text-slate-400 font-medium">Monitoreo de Paradas de Planta en Tiempo Real</p>
+            </div>
+        </div>
+
+        <!-- Reloj Digital y Estado de Conexión -->
+        <div class="flex items-center space-x-6">
+            <!-- Audio Toggle & Status -->
+            <button id="btnAudioToggle" onclick="toggleAudio()" class="px-4 py-2 rounded-xl border text-sm font-bold transition flex items-center gap-2 bg-amber-500/10 border-amber-500/40 text-amber-400 hover:bg-amber-500/20">
+                <i id="audioIcon" class="fa-solid fa-volume-xmark text-lg"></i>
+                <span id="audioText">Activar Voz TV</span>
+            </button>
+
+            <!-- Indicador de Sincronización -->
+            <div class="hidden sm:flex flex-col items-end">
+                <div class="flex items-center space-x-2">
+                    <span id="syncIndicator" class="w-3 h-3 rounded-full bg-emerald-500 animate-ping"></span>
+                    <span id="syncText" class="text-xs font-bold uppercase text-emerald-400 tracking-wider">CONECTADO (JSONP)</span>
+                </div>
+                <span id="lblNextSync" class="text-[10px] text-slate-500 font-mono mt-1">Próx. Sync: 30s</span>
+            </div>
+
+            <!-- Reloj Industrial -->
+            <div class="bg-slate-950 px-5 py-2 rounded-xl border border-slate-800 text-right">
+                <div id="clockTime" class="font-digital text-2xl md:text-3xl text-cyan-400 font-bold tracking-widest">00:00:00</div>
+                <div id="clockDate" class="text-[11px] text-slate-400 font-medium uppercase tracking-wider">-- / -- / ----</div>
+            </div>
+
+            <!-- Botón Configuración -->
+            <button onclick="toggleSettingsModal()" class="w-11 h-11 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl flex items-center justify-center transition border border-slate-700">
+                <i class="fa-solid fa-gear text-lg"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- BANNER DE ADVERTENCIA SI EL AUDIO ESTÁ BLOQUEADO POR NAVEGADOR -->
+    <div id="bannerAudioPrompt" onclick="enableAudioOnClick()" class="audio-prompt cursor-pointer rounded-xl p-3 mb-6 text-center text-white font-bold text-lg shadow-lg flex items-center justify-center gap-3">
+        <i class="fa-solid fa-hand-pointer text-2xl animate-bounce"></i>
+        <span>¡ATENCIÓN! Haz clic en cualquier parte de la pantalla para activar los anuncios de voz automática del TV.</span>
+    </div>
+
+    <!-- SECCIÓN CENTRAL DE DASHBOARD -->
+    <main class="flex-grow flex flex-col gap-6">
+
+        <!-- INDICADORES SUPERIORES DIVIDIDOS EN 3 -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <!-- 1. FALLAS ACTIVAS -->
+            <div id="cardCounter" class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 md:p-5 flex items-center justify-between shadow-xl relative overflow-hidden">
+                <div class="flex items-center gap-4">
+                    <div class="flex items-baseline gap-2">
+                        <span id="txtCounter" class="font-digital text-5xl md:text-6xl font-black text-emerald-400 transition-all duration-500">
+                            0
+                        </span>
+                    </div>
+                    <div>
+                        <div class="text-slate-300 font-bold text-sm md:text-base uppercase tracking-wider">Fallas Activas</div>
+                        <span id="badgeCounterStatus" class="inline-block mt-1 px-3 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                            OPERACIÓN NORMAL
+                        </span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 2. MTTR (TIEMPO MEDIO DE REPARACIÓN - MES ACTUAL) -->
+            <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 md:p-5 flex items-center justify-between shadow-xl relative overflow-hidden">
+                <div>
+                    <div class="flex items-center gap-2 mb-1">
+                        <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
+                        <span id="lblMTTRMonth" class="text-slate-400 font-bold text-xs uppercase tracking-wider">MTTR (MES)</span>
+                    </div>
+                    <div class="flex items-baseline gap-2">
+                        <span id="txtMTTR" class="font-digital text-4xl md:text-5xl font-black text-cyan-400">
+                            0.00
+                        </span>
+                        <span class="text-slate-400 font-bold text-xs uppercase">Horas / Falla</span>
+                    </div>
+                    <div class="text-[10px] text-slate-500 mt-1 font-medium">Tiempo Medio de Reparación</div>
+                </div>
+                <div class="w-12 h-12 bg-cyan-500/10 border border-cyan-500/20 rounded-xl flex items-center justify-center text-cyan-400 text-xl">
+                    <i class="fa-solid fa-wrench"></i>
+                </div>
+            </div>
+
+            <!-- 3. MTBF (TIEMPO MEDIO ENTRE FALLAS - MES ACTUAL) -->
+            <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 md:p-5 flex items-center justify-between shadow-xl relative overflow-hidden">
+                <div>
+                    <div class="flex items-center gap-2 mb-1">
+                        <span class="w-2 h-2 rounded-full bg-amber-400"></span>
+                        <span id="lblMTBFMonth" class="text-slate-400 font-bold text-xs uppercase tracking-wider">MTBF (MES)</span>
+                    </div>
+                    <div class="flex items-baseline gap-2">
+                        <span id="txtMTBF" class="font-digital text-4xl md:text-5xl font-black text-amber-400">
+                            0.00
+                        </span>
+                        <span class="text-slate-400 font-bold text-xs uppercase">Horas / Operación</span>
+                    </div>
+                    <div class="text-[10px] text-slate-500 mt-1 font-medium">Tiempo Medio Entre Fallas</div>
+                </div>
+                <div class="w-12 h-12 bg-amber-500/10 border border-amber-500/20 rounded-xl flex items-center justify-center text-amber-400 text-xl">
+                    <i class="fa-solid fa-chart-line"></i>
+                </div>
+            </div>
+        </div>
+
+        <!-- LISTADO DINÁMICO DE TARJETAS DE FALLAS ACTIVAS -->
+        <div class="flex-grow flex flex-col">
+            <div class="flex items-center justify-between mb-4">
+                <h3 class="text-lg font-extrabold text-slate-200 uppercase tracking-wider flex items-center gap-3">
+                    <i class="fa-solid fa-triangle-exclamation text-red-500"></i> Fallas Pendientes de Atención en Planta
+                </h3>
+                <span id="lblActiveCount" class="text-xs font-bold text-slate-400">Mostrando 0 registros</span>
+            </div>
+
+            <!-- CONTENEDOR DE TARJETAS GRID -->
+            <div id="gridFallas" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 flex-grow">
+                <!-- Se puebla dinámicamente con JS -->
+            </div>
+
+            <!-- ESTADO VACÍO (SIN FALLAS ACTIVAS) -->
+            <div id="emptyState" class="status-ok bg-slate-900/40 rounded-2xl p-12 text-center flex flex-col items-center justify-center flex-grow">
+                <div class="w-20 h-20 rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 text-4xl mb-4">
+                    <i class="fa-solid fa-check-double"></i>
+                </div>
+                <h4 class="text-2xl font-black text-slate-100 uppercase tracking-wide">Planta Operando Normalmente</h4>
+                <p class="text-slate-400 mt-2 max-w-md text-sm">No existen fallas abiertas registradas en este momento. El sistema continuará monitoreando automáticamente.</p>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- FOOTER INFORMATIVO -->
+    <footer class="mt-6 pt-4 border-t border-slate-800/60 flex flex-col sm:flex-row justify-between items-center text-xs text-slate-500 gap-2">
+        <div>Sistema SCADA de Monitoreo Industrial Alimentos Rio de Oro</div>
+        <div class="flex items-center gap-4">
+            <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-red-500"></span> Abierta</span>
+        </div>
+    </footer>
+
+    <!-- MODAL DE CONFIGURACIÓN -->
+    <div id="modalSettings" class="fixed inset-0 bg-black/80 backdrop-blur-sm hidden items-center justify-center p-4 z-50">
+        <div class="bg-slate-900 border border-slate-700 rounded-2xl p-6 max-w-xl w-full shadow-2xl">
+            <div class="flex justify-between items-center mb-6 border-b border-slate-800 pb-4">
+                <h3 class="text-xl font-bold text-slate-100 flex items-center gap-2">
+                    <i class="fa-solid fa-sliders text-cyan-400"></i> Configuración del Tablero SCADA
+                </h3>
+                <button onclick="toggleSettingsModal()" class="text-slate-400 hover:text-white text-xl">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+
+            <div class="space-y-4 text-sm">
+                <!-- Pruebas de Audio y Alertas -->
+                <div class="bg-slate-950 p-4 rounded-xl border border-slate-800 mb-2">
+                    <label class="block font-bold text-slate-300 mb-2">Pruebas de Audio y Alerta:</label>
+                    <div class="flex gap-3">
+                        <button type="button" onclick="testSpeech()" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs font-bold rounded-xl border border-slate-700 transition flex items-center gap-2">
+                            <i class="fa-solid fa-bullhorn"></i> Probar Voz
+                        </button>
+                        <button type="button" onclick="playAlarmSound()" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold rounded-xl border border-slate-700 transition flex items-center gap-2">
+                            <i class="fa-solid fa-bell"></i> Probar Alarma Sonido
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Input URL CSV de Google Sheets -->
+                <div>
+                    <label class="block font-bold text-slate-300 mb-1">URL de Google Sheets:</label>
+                    <input type="url" id="cfgCsvUrl" placeholder="https://docs.google.com/spreadsheets/d/e/.../pub?output=csv" 
+                           class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-slate-200 focus:outline-none focus:border-cyan-500 font-mono text-xs">
+                    <p class="text-[11px] text-slate-500 mt-1">El sistema convertirá automáticamente el enlace a la API GViz JSONP libre de CORS.</p>
+                </div>
+
+                <!-- Intervalo de Recarga -->
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label class="block font-bold text-slate-300 mb-1">Intervalo de Refresco:</label>
+                        <select id="cfgInterval" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-200 focus:outline-none focus:border-cyan-500">
+                            <option value="15">Cada 15 Segundos</option>
+                            <option value="30" selected>Cada 30 Segundos</option>
+                            <option value="60">Cada 1 Minuto</option>
+                            <option value="180">Cada 3 Minutos</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label class="block font-bold text-slate-300 mb-1">Voz del Anunciador:</label>
+                        <select id="cfgVoice" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-200 focus:outline-none focus:border-cyan-500">
+                            <!-- Cargado dinámicamente -->
+                        </select>
+                    </div>
+                </div>
+
+                <!-- Mensaje Personalizado de Alerta de Voz -->
+                <div>
+                    <label class="block font-bold text-slate-300 mb-1">Plantilla de Anuncio de Voz:</label>
+                    <input type="text" id="cfgVoiceText" value="¡Atención! Nueva falla registrada en {maquina}" 
+                           class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-200 focus:outline-none focus:border-cyan-500">
+                    <p class="text-[11px] text-slate-500 mt-1">Usa <code class="text-cyan-400">{maquina}</code> para insertar el nombre de la máquina averiada.</p>
+                </div>
+            </div>
+
+            <div class="mt-8 flex justify-end gap-3 border-t border-slate-800 pt-4">
+                <button onclick="toggleSettingsModal()" class="px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-xl transition">
+                    Cancelar
+                </button>
+                <button onclick="saveSettings()" class="px-5 py-2.5 bg-cyan-600 hover:bg-cyan-500 text-white font-bold rounded-xl transition">
+                    Guardar Cambios
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- JAVASCRIPT LÓGICA SCADA -->
+    <script>
+        // URL DEFAULT DEL USUARIO PRE-CONFIGURADA
+        const DEFAULT_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vQNk6q_G5OrIxy07lRCJVsTK6IAReSgujh4AJ-mmbfHCYGCecL90fvpCLXcms3WyBNNDs936drGm6Er/pub?gid=1583695943&single=true&output=csv";
+
+        let appConfig = {
+            csvUrl: localStorage.getItem('scada_csv_url') || DEFAULT_URL,
+            intervalSeconds: parseInt(localStorage.getItem('scada_interval')) || 30,
+            voiceText: localStorage.getItem('scada_voice_text') || '¡Atención! Nueva falla registrada en {maquina}',
+            selectedVoiceIndex: parseInt(localStorage.getItem('scada_voice_idx')) || 0
+        };
+
+        let activeFallas = [];
+        let knownFallaIds = new Set();
+        let isFirstLoad = true;
+        let audioEnabled = false;
+        let pollingTimer = null;
+        let countdownValue = appConfig.intervalSeconds;
+        let countdownTimer = null;
+        let availableVoices = [];
+
+        // AL CARGAR LA PÁGINA
+        window.onload = function() {
+            startClock();
+            initSpeechSynthesis();
+            loadSettingsInputs();
+            fetchDataMultilayer();
+            startPollingLoop();
+        };
+
+        // RELOJ EN TIEMPO REAL
+        function startClock() {
+            const clockTime = document.getElementById('clockTime');
+            const clockDate = document.getElementById('clockDate');
+            
+            function update() {
+                const now = new Date();
+                clockTime.textContent = now.toLocaleTimeString('es-ES', { hour12: false });
+                clockDate.textContent = now.toLocaleDateString('es-ES', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
+            }
+            update();
+            setInterval(update, 1000);
+        }
+
+        // MOTOR DE SONIDO DUAL-TONE (WEB AUDIO API - SIN EXTERNOS)
+        function playIndustrialChime() {
+            try {
+                const AudioContext = window.AudioContext || window.webkitAudioContext;
+                if (!AudioContext) return;
+                const ctx = new AudioContext();
+                const now = ctx.currentTime;
+
+                // Tono 1 (880 Hz - A5)
+                const osc1 = ctx.createOscillator();
+                const gain1 = ctx.createGain();
+                osc1.type = 'sine';
+                osc1.frequency.setValueAtTime(880, now);
+                gain1.gain.setValueAtTime(0.3, now);
+                gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+                osc1.connect(gain1);
+                gain1.connect(ctx.destination);
+
+                // Tono 2 (1174.66 Hz - D6)
+                const osc2 = ctx.createOscillator();
+                const gain2 = ctx.createGain();
+                osc2.type = 'sine';
+                osc2.frequency.setValueAtTime(1174.66, now + 0.15);
+                gain2.gain.setValueAtTime(0.4, now + 0.15);
+                gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+                osc2.connect(gain2);
+                gain2.connect(ctx.destination);
+
+                osc1.start(now);
+                osc1.stop(now + 0.4);
+                osc2.start(now + 0.15);
+                osc2.stop(now + 0.7);
+            } catch(e) {
+                console.warn("Audio Context Error:", e);
+            }
+        }
+
+        // MOTOR DE VOZ (SPEECH SYNTHESIS)
+        function initSpeechSynthesis() {
+            if ('speechSynthesis' in window) {
+                function loadVoices() {
+                    availableVoices = window.speechSynthesis.getVoices().filter(v => v.lang.startsWith('es'));
+                    const select = document.getElementById('cfgVoice');
+                    if (select) {
+                        select.innerHTML = '';
+                        if (availableVoices.length === 0) {
+                            availableVoices = window.speechSynthesis.getVoices();
+                        }
+
+                        availableVoices.forEach((voice, index) => {
+                            const opt = document.createElement('option');
+                            opt.value = index;
+                            opt.textContent = `${voice.name} (${voice.lang})`;
+                            if (index === appConfig.selectedVoiceIndex) opt.selected = true;
+                            select.appendChild(opt);
+                        });
+                    }
+                }
+
+                loadVoices();
+                if (speechSynthesis.onvoiceschanged !== undefined) {
+                    speechSynthesis.onvoiceschanged = loadVoices;
+                }
+            }
+        }
+
+        function speakAnnouncement(machineName) {
+            playIndustrialChime();
+
+            if (!audioEnabled || !('speechSynthesis' in window)) return;
+
+            try {
+                // Prevenir bloqueos del motor de voz de Chrome despausando e instanciando nuevamente
+                window.speechSynthesis.resume();
+                window.speechSynthesis.cancel();
+
+                let msgText = appConfig.voiceText.replace('{maquina}', machineName || 'desconocida');
+                let utterance = new SpeechSynthesisUtterance(msgText);
+                utterance.lang = 'es-ES'; // Forzar idioma en español por defecto
+
+                // Obtener voces disponibles en tiempo de ejecución
+                let voices = window.speechSynthesis.getVoices();
+                let esVoices = voices.filter(v => v.lang && v.lang.toLowerCase().startsWith('es'));
+                if (esVoices.length === 0) esVoices = voices;
+
+                if (esVoices.length > 0) {
+                    let idx = appConfig.selectedVoiceIndex;
+                    if (idx < 0 || idx >= esVoices.length) idx = 0;
+                    utterance.voice = esVoices[idx];
+                }
+
+                utterance.rate = 0.95;
+                utterance.pitch = 1.0;
+                utterance.volume = 1.0;
+
+                // Retardo de 250ms para permitir que la orden de cancelación previa libere el canal
+                setTimeout(() => {
+                    window.speechSynthesis.speak(utterance);
+                }, 250);
+            } catch (e) {
+                console.error("Error en la locución de voz:", e);
+            }
+        }
+
+        function enableAudioOnClick() {
+            audioEnabled = true;
+            const banner = document.getElementById('bannerAudioPrompt');
+            if (banner) banner.classList.add('hidden');
+            
+            const btn = document.getElementById('btnAudioToggle');
+            if (btn) btn.className = "px-4 py-2 rounded-xl border text-sm font-bold transition flex items-center gap-2 bg-emerald-500/10 border-emerald-500/40 text-emerald-400";
+            const icon = document.getElementById('audioIcon');
+            if (icon) icon.className = "fa-solid fa-volume-high text-lg";
+            const text = document.getElementById('audioText');
+            if (text) text.textContent = "Voz TV Activa";
+
+            if ('speechSynthesis' in window) {
+                window.speechSynthesis.resume();
+            }
+
+            speakAnnouncement("Sistema de monitoreo SCADA activado correctamente");
+        }
+
+        function toggleAudio() {
+            if (!audioEnabled) {
+                enableAudioOnClick();
+            } else {
+                audioEnabled = false;
+                const btn = document.getElementById('btnAudioToggle');
+                btn.className = "px-4 py-2 rounded-xl border text-sm font-bold transition flex items-center gap-2 bg-amber-500/10 border-amber-500/40 text-amber-400";
+                document.getElementById('audioIcon').className = "fa-solid fa-volume-xmark text-lg";
+                document.getElementById('audioText').textContent = "Activar Voz TV";
+                document.getElementById('bannerAudioPrompt').classList.remove('hidden');
+            }
+        }
+
+        function testSpeech() {
+            if (!audioEnabled) enableAudioOnClick();
+            speakAnnouncement("Empacadora Principal Número Tres");
+        }
+
+        // CONSULTA DE DATOS MULTICAPA (GVIZ / ALLORIGINS)
+        function fetchDataMultilayer() {
+            const syncInd = document.getElementById('syncIndicator');
+            const syncText = document.getElementById('syncText');
+            if (syncInd) syncInd.className = "w-3 h-3 rounded-full bg-amber-500 animate-ping";
+            if (syncText) {
+                syncText.textContent = "CONSULTANDO...";
+                syncText.className = "text-xs font-bold uppercase text-amber-400 tracking-wider";
+            }
+
+            let url = appConfig.csvUrl || DEFAULT_URL;
+
+            let docIdMatch = url.match(/\/d\/(?:e\/)?([a-zA-Z0-9-_]+)/);
+            let gidMatch = url.match(/[?&]gid=(\d+)/);
+            let gid = gidMatch ? gidMatch[1] : '0';
+
+            let gvizUrl = '';
+            if (docIdMatch) {
+                let docId = docIdMatch[1];
+                gvizUrl = `https://docs.google.com/spreadsheets/d/${docId}/gviz/tq?gid=${gid}&tqx=responseHandler:scadaGvizCallback`;
+            } else {
+                gvizUrl = url;
+            }
+
+            const oldScript = document.getElementById('gvizScript');
+            if (oldScript) oldScript.remove();
+
+            const script = document.createElement('script');
+            script.id = 'gvizScript';
+            script.src = gvizUrl;
+            script.onerror = function() {
+                console.warn("GViz direct load failed, switching to proxy...");
+                fetchViaAllOrigins(url);
+            };
+            document.head.appendChild(script);
+        }
+
+        // CONTROL DE REFRESCO DE TIEMPO Y CONTEO REGRESIVO
+        function startPollingLoop() {
+            if (pollingTimer) clearInterval(pollingTimer);
+            if (countdownTimer) clearInterval(countdownTimer);
+
+            countdownValue = appConfig.intervalSeconds;
+            const lblNextSync = document.getElementById('lblNextSync');
+
+            countdownTimer = setInterval(() => {
+                countdownValue--;
+                if (lblNextSync) {
+                    lblNextSync.textContent = `Próx. Sync: ${countdownValue}s`;
+                }
+                if (countdownValue <= 0) {
+                    countdownValue = appConfig.intervalSeconds;
+                    fetchDataMultilayer();
+                }
+            }, 1000);
+        }
+
+        // CONVERTIDOR Y NORMALIZADOR DE DATOS DE GOOGLE SHEETS
+        function getTiempoParoEnMinutos(row) {
+            if (!row) return 0;
+            
+            for (let rawKey in row) {
+                if (!Object.prototype.hasOwnProperty.call(row, rawKey)) continue;
+                
+                const cleanKey = rawKey.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+                
+                // Descartar columnas de fecha, hora o causas que contengan la palabra "paro"
+                if (cleanKey.includes('horaparo') || cleanKey.includes('fechaparo') || cleanKey.includes('causaparo') || cleanKey.includes('inicioparo') || cleanKey.includes('finparo')) {
+                    continue;
+                }
+
+                // Identificar específicamente la columna de Tiempo de Paro / Duración / Minutos
+                const isDowntimeCol = 
+                    cleanKey.includes('tiempoparo') || 
+                    cleanKey.includes('duracionparo') || 
+                    cleanKey.includes('minutosparo') || 
+                    cleanKey.includes('tiempodeminutos') ||
+                    (cleanKey.includes('tiempo') && cleanKey.includes('min')) ||
+                    (cleanKey.includes('paro') && (cleanKey.includes('min') || cleanKey.includes('dur')));
+
+                if (isDowntimeCol) {
+                    const val = row[rawKey];
+                    if (val !== undefined && val !== null && String(val).trim() !== '') {
+                        const valStr = String(val).trim();
+                        
+                        // Si viene en formato de tiempo HH:MM:SS o HH:MM
+                        if (valStr.includes(':')) {
+                            const parts = valStr.split(':').map(p => parseFloat(p) || 0);
+                            if (parts.length === 3) return (parts[0] * 60) + parts[1] + (parts[2] / 60);
+                            if (parts.length === 2) return (parts[0] * 60) + parts[1];
+                        }
+                        
+                        // Si es un número escalar en minutos
+                        const num = parseFloat(valStr.replace(',', '.'));
+                        if (!isNaN(num)) {
+                            return num;
+                        }
+                    }
+                }
+            }
+            return 0;
+        }
+
+        function checkIfCurrentMonth(fechaRaw, currentMonthIndex, currentYear) {
+            if (fechaRaw === undefined || fechaRaw === null) return false;
+            if (fechaRaw instanceof Date) {
+                return fechaRaw.getFullYear() === currentYear && fechaRaw.getMonth() === currentMonthIndex;
+            }
+            const str = String(fechaRaw).trim();
+            if (!str) return false;
+
+            const targetMonth1Indexed = currentMonthIndex + 1;
+
+            // Caso 1: GViz Date string "Date(YYYY,M,D...)" (Month en GViz es 0-11)
+            const gvizMatch = str.match(/Date\((\d{4}),\s*(\d{1,2})/i);
+            if (gvizMatch) {
+                const yr = parseInt(gvizMatch[1], 10);
+                const mo = parseInt(gvizMatch[2], 10);
+                return yr === currentYear && mo === currentMonthIndex;
+            }
+
+            // Caso 2: Formato Latino "DD/MM/YYYY HH:MM:SS" o "DD-MM-YYYY" (Ej: 10/11/2026 20:00:06)
+            const dmyMatch = str.match(/^(\d{1,2})[\-\/\.](\d{1,2})[\-\/\.](\d{4})/);
+            if (dmyMatch) {
+                const day = parseInt(dmyMatch[1], 10);
+                const month = parseInt(dmyMatch[2], 10);
+                const yr = parseInt(dmyMatch[3], 10);
+                if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+                    return yr === currentYear && month === targetMonth1Indexed;
+                }
+            }
+
+            // Caso 3: Formato ISO "YYYY-MM-DD HH:MM:SS"
+            const isoMatch = str.match(/^(\d{4})[\-\/\.](\d{1,2})[\-\/\.](\d{1,2})/);
+            if (isoMatch) {
+                const yr = parseInt(isoMatch[1], 10);
+                const month = parseInt(isoMatch[2], 10);
+                return yr === currentYear && month === targetMonth1Indexed;
+            }
+
+            return false;
+        }
+
+        // FORMATAGEDOR DE FECHA PARA FORMATEAR DATE(YYYY,M,D,H,M,S) DE GVIZ
+        function formatDateForDisplay(fechaRaw) {
+            if (!fechaRaw) return new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+            if (fechaRaw instanceof Date) {
+                return fechaRaw.toLocaleDateString('es-ES') + ' ' + fechaRaw.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+            }
+            const str = String(fechaRaw).trim();
+            
+            // Matchear formato de la API GViz: Date(YYYY,M,D,h,m,s)
+            const gvizMatch = str.match(/Date\((\d{4}),\s*(\d{1,2}),\s*(\d{1,2})(?:,\s*(\d{1,2}))?(?:,\s*(\d{1,2}))?(?:,\s*(\d{1,2}))?\)/i);
+            if (gvizMatch) {
+                const yr = gvizMatch[1];
+                const mo = String(parseInt(gvizMatch[2], 10) + 1).padStart(2, '0'); // Mes GViz es base 0
+                const day = String(parseInt(gvizMatch[3], 10)).padStart(2, '0');
+                const hr = gvizMatch[4] !== undefined ? String(parseInt(gvizMatch[4], 10)).padStart(2, '0') : '00';
+                const min = gvizMatch[5] !== undefined ? String(parseInt(gvizMatch[5], 10)).padStart(2, '0') : '00';
+                const sec = gvizMatch[6] !== undefined ? String(parseInt(gvizMatch[6], 10)).padStart(2, '0') : null;
+                
+                return sec ? `${day}/${mo}/${yr} ${hr}:${min}:${sec}` : `${day}/${mo}/${yr} ${hr}:${min}`;
+            }
+            return str;
+        }
+
+        function normalizeRows(rawData) {
+            if (!rawData) return [];
+            
+            // Caso 1: Datos que vienen de la API GViz de Google
+            if (rawData.table) {
+                const cols = rawData.table.cols || [];
+                const rawRows = rawData.table.rows || [];
+                let headers = cols.map(c => c ? (c.label || c.id || '').trim() : '');
+                
+                const hasValidLabels = headers.some(h => h && !h.match(/^[A-Z]$/i) && !h.startsWith('Col_'));
+                let startIndex = 0;
+                
+                if (!hasValidLabels && rawRows.length > 0 && rawRows[0].c) {
+                    headers = rawRows[0].c.map(cell => (cell && cell.v !== null && cell.v !== undefined) ? String(cell.v).trim() : '');
+                    startIndex = 1;
+                }
+                
+                const result = [];
+                for (let i = startIndex; i < rawRows.length; i++) {
+                    const r = rawRows[i];
+                    if (!r || !r.c) continue;
+                    const obj = {};
+                    r.c.forEach((cell, idx) => {
+                        const k = headers[idx] || `Col_${idx}`;
+                        let val = '';
+                        if (cell) {
+                            if (cell.v !== null && cell.v !== undefined) val = cell.v;
+                            else if (cell.f !== null && cell.f !== undefined) val = cell.f;
+                        }
+                        obj[k] = val;
+                    });
+                    result.push(obj);
+                }
+                return result;
+            }
+
+            // Caso 2: Matriz 2D
+            if (Array.isArray(rawData) && rawData.length > 0 && Array.isArray(rawData[0])) {
+                const headers = rawData[0].map(h => String(h || '').trim());
+                const result = [];
+                for (let i = 1; i < rawData.length; i++) {
+                    const obj = {};
+                    headers.forEach((h, idx) => {
+                        obj[h || `Col_${idx}`] = rawData[i][idx] !== undefined ? rawData[i][idx] : '';
+                    });
+                    result.push(obj);
+                }
+                return result;
+            }
+
+            // Caso 3: Arreglo de Objetos (ej. CSV parsed)
+            if (Array.isArray(rawData)) {
+                return rawData;
+            }
+
+            return [];
+        }
+
+        // CALLBACK GVIZ RECIBIDO DIRECTAMENTE DE GOOGLE
+        window.scadaGvizCallback = function(gvizData) {
+            if (!gvizData || !gvizData.table) {
+                console.warn("Estructura de GViz no válida, intentando fallback...");
+                fetchViaAllOrigins(appConfig.csvUrl || DEFAULT_URL);
+                return;
+            }
+            handleSuccessfulData(gvizData);
+        };
+
+        // CAPA 2 FALLBACK: ALLORIGINS PROXY JSONP
+        function fetchViaAllOrigins(csvUrl) {
+            window.scadaAllOriginsCallback = function(response) {
+                if (response && response.contents) {
+                    Papa.parse(response.contents, {
+                        header: true,
+                        skipEmptyLines: true,
+                        complete: function(results) {
+                            handleSuccessfulData(results.data);
+                        }
+                    });
+                } else {
+                    handleConnectionError();
+                }
+            };
+
+            const oldScript = document.getElementById('allOriginsScript');
+            if (oldScript) oldScript.remove();
+
+            const script = document.createElement('script');
+            script.id = 'allOriginsScript';
+            script.src = `https://api.allorigins.win/get?url=${encodeURIComponent(csvUrl)}&callback=scadaAllOriginsCallback`;
+            script.onerror = handleConnectionError;
+            document.head.appendChild(script);
+        }
+
+        function handleSuccessfulData(rawData) {
+            document.getElementById('syncIndicator').className = "w-3 h-3 rounded-full bg-emerald-500 animate-ping";
+            document.getElementById('syncText').textContent = "CONECTADO";
+            document.getElementById('syncText').className = "text-xs font-bold uppercase text-emerald-400 tracking-wider";
+            
+            const normalizedRows = normalizeRows(rawData);
+            processFallasData(normalizedRows);
+        }
+
+        function handleConnectionError() {
+            document.getElementById('syncIndicator').className = "w-3 h-3 rounded-full bg-red-500";
+            document.getElementById('syncText').textContent = "ERROR CONEXIÓN";
+            document.getElementById('syncText').className = "text-xs font-bold uppercase text-red-500 tracking-wider";
+        }
+
+        function playAlarmSound() {
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                const ctx = new AudioCtx();
+                
+                const osc1 = ctx.createOscillator();
+                const osc2 = ctx.createOscillator();
+                const gain = ctx.createGain();
+
+                osc1.type = 'sine';
+                osc2.type = 'sine';
+                osc1.frequency.setValueAtTime(880, ctx.currentTime);
+                osc2.frequency.setValueAtTime(1760, ctx.currentTime);
+
+                gain.gain.setValueAtTime(0.3, ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.8);
+
+                osc1.connect(gain);
+                osc2.connect(gain);
+                gain.connect(ctx.destination);
+
+                osc1.start();
+                osc2.start();
+                osc1.stop(ctx.currentTime + 0.8);
+                osc2.stop(ctx.currentTime + 0.8);
+            } catch (e) {
+                console.error("Error reproduciendo alarma:", e);
+            }
+        }
+
+        function processFallasData(rows) {
+            const nowObj = new Date();
+            const currentMonth = nowObj.getMonth();
+            const currentYear = nowObj.getFullYear();
+
+            const monthNamesUpper = [
+                "ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO",
+                "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"
+            ];
+            const monthNameUpper = monthNamesUpper[currentMonth];
+
+            // Actualizar los nombres de los meses en las tarjetas superiores
+            const lblMTTRMonth = document.getElementById('lblMTTRMonth');
+            const lblMTBFMonth = document.getElementById('lblMTBFMonth');
+            if (lblMTTRMonth) lblMTTRMonth.textContent = `MTTR (${monthNameUpper})`;
+            if (lblMTBFMonth) lblMTBFMonth.textContent = `MTBF (${monthNameUpper})`;
+
+            // Buscador ultra-resiliente de columnas por nombres o variantes
+            const getVal = (row, possibleKeys) => {
+                if (!row) return '';
+                for (let rawKey in row) {
+                    if (!Object.prototype.hasOwnProperty.call(row, rawKey)) continue;
+                    const cleanKey = rawKey.replace(/[\[\]"'_\s]/g, '').toLowerCase();
+                    for (let targetKey of possibleKeys) {
+                        const cleanTarget = targetKey.replace(/[\[\]"'_\s]/g, '').toLowerCase();
+                        if (cleanKey === cleanTarget) {
+                            const val = row[rawKey];
+                            if (val !== undefined && val !== null && String(val).trim() !== '') {
+                                return String(val).trim();
+                            }
+                        }
+                    }
+                }
+                return '';
+            };
+
+            // Extraer registros procesando la columna Tiempo Paro (Min) y Hora Inicio
+            const parsedItems = rows.map((row, index) => {
+                const estado = getVal(row, ['Estado', 'EstadoOrdenado', 'Estado_Ordenado', 'Status']);
+                const id = getVal(row, ['IDFalla', 'ID_Falla', 'ID', 'Id Falla']) || `F-${index + 1}`;
+                const maquina = getVal(row, ['Maquina', 'Máquina', 'Equipo']) || 'Equipo Desconocido';
+                const ubicacion = getVal(row, ['Ubicacion', 'Ubicación', 'Area', 'Área']) || 'Planta Operativa';
+                const descripcion = getVal(row, ['DescripcionDelProblema', 'Descripción del Problema', 'Descripcion', 'Descripción', 'Problema']) || 'Sin descripción detallada';
+                const supervisor = getVal(row, ['SupervisorProduccion', 'Supervisor_Produccion', 'Supervisor', 'ReportadoPor', 'Reportado Por']) || 'No especificado';
+                
+                // Prioridad absoluta a 'Hora Inicio' para tomar fecha y hora exactas de la falla
+                const fechaRaw = getVal(row, ['Hora Inicio', 'Hora_Inicio', 'HoraInicio', 'Fecha', 'FechaHora', 'Fecha_Falla', 'Fecha_Reporte', 'Timestamp', 'Date', 'Fecha_Creacion', 'Fecha Falla', 'Hora', 'Created']);
+                const fecha = formatDateForDisplay(fechaRaw);
+
+                // Tiempo de paro en MINUTOS desde la columna Tiempo Paro (Min)
+                const tiempoParoMinutos = getTiempoParoEnMinutos(row);
+                const inCurrentMonth = checkIfCurrentMonth(fechaRaw, currentMonth, currentYear);
+
+                return { id, maquina, ubicacion, descripcion, supervisor, fecha, estado, tiempoParoMinutos, inCurrentMonth };
+            });
+
+            // Filtrar únicamente fallas abiertas
+            const openFallas = parsedItems.filter(item => {
+                const est = (item.estado || '').toLowerCase();
+                return est.includes('abierta') || est.startsWith('1.') || est === '1';
+            });
+
+            // Filtrar estrictamente fallas del mes presente basadas en Hora Inicio
+            const fallasMesPresente = parsedItems.filter(item => item.inCurrentMonth);
+
+            // 1. Suma de minutos de paro del mes
+            const sumaMinutosParoMes = fallasMesPresente.reduce((sum, item) => sum + (item.tiempoParoMinutos || 0), 0);
+            
+            // 2. Suma de HORAS de paro del mes = Suma Minutos / 60
+            const sumaHorasParoMes = sumaMinutosParoMes / 60;
+
+            // 3. Cantidad de fallas del mes (N)
+            const cantidadFallasMes = fallasMesPresente.length;
+            const divisorSeguro = Math.max(1, cantidadFallasMes);
+
+            // 4. FÓRMULAS EXACTAS:
+            // MTTR = Suma Horas de Paro del Mes / MAX(1, Cantidad de Fallas del Mes)
+            const mttrVal = sumaHorasParoMes / divisorSeguro;
+
+            // MTBF = (381 - Suma Horas de Paro del Mes) / MAX(1, Cantidad de Fallas del Mes)
+            const mtbfVal = (381 - sumaHorasParoMes) / divisorSeguro;
+
+            // Actualizar en pantalla (formato 2 decimales)
+            const elemMTTR = document.getElementById('txtMTTR');
+            const elemMTBF = document.getElementById('txtMTBF');
+            if (elemMTTR) elemMTTR.textContent = mttrVal.toFixed(2);
+            if (elemMTBF) elemMTBF.textContent = mtbfVal.toFixed(2);
+
+            // Detectar si hay fallas totalmente nuevas que no se hayan anunciado previamente
+            let newFallaDetected = false;
+            let lastNewMachine = '';
+
+            openFallas.forEach(item => {
+                if (!knownFallaIds.has(item.id)) {
+                    knownFallaIds.add(item.id);
+                    if (!isFirstLoad) {
+                        newFallaDetected = true;
+                        lastNewMachine = item.maquina;
+                    }
+                }
+            });
+
+            if (isFirstLoad) isFirstLoad = false;
+
+            // Renderizar la interfaz
+            updateUI(openFallas);
+
+            // Ejecutar alerta de voz y sonido solo si se detectó una falla nueva
+            if (newFallaDetected) {
+                playAlarmSound();
+                speakAnnouncement(lastNewMachine);
+            }
+        }
+
+        // RENDERIZADO VISUAL UI
+        function updateUI(fallas) {
+            activeFallas = fallas;
+            const count = fallas.length;
+            const txtCounter = document.getElementById('txtCounter');
+            const badgeCounterStatus = document.getElementById('badgeCounterStatus');
+            const gridFallas = document.getElementById('gridFallas');
+            const emptyState = document.getElementById('emptyState');
+            const lblActiveCount = document.getElementById('lblActiveCount');
+
+            lblActiveCount.textContent = `Mostrando ${count} registro${count === 1 ? ' activo' : 's activos'}`;
+            txtCounter.textContent = count;
+
+            if (count > 0) {
+                txtCounter.className = "font-digital text-7xl md:text-9xl font-black text-red-500 animate-pulse transition-all duration-500";
+                
+                if (count > 5) {
+                    badgeCounterStatus.textContent = "ALERTA SUPERCRÍTICA";
+                    badgeCounterStatus.className = "px-4 py-1.5 rounded-full text-xs font-black uppercase bg-red-600/30 text-red-400 border border-red-500 animate-bounce";
+                } else {
+                    badgeCounterStatus.textContent = "ALERTA CRÍTICA";
+                    badgeCounterStatus.className = "px-3 py-1 rounded-full text-xs font-black uppercase bg-red-500/20 text-red-400 border border-red-500/40 animate-pulse";
+                }
+                
+                emptyState.classList.add('hidden');
+                gridFallas.classList.remove('hidden');
+                gridFallas.innerHTML = '';
+
+                fallas.forEach(falla => {
+                    const card = document.createElement('div');
+                    card.className = "alarm-card rounded-2xl p-6 border flex flex-col justify-between shadow-2xl relative overflow-hidden transition transform hover:-translate-y-1";
+                    card.innerHTML = `
+                        <div>
+                            <div class="flex justify-between items-start mb-3">
+                                <span class="px-3 py-1 bg-red-600/30 border border-red-500/50 text-red-300 font-mono text-xs font-bold rounded-lg uppercase">
+                                    ID: ${falla.id}
+                                </span>
+                                <span class="text-xs text-amber-400 font-bold uppercase tracking-wider flex items-center gap-1">
+                                    <i class="fa-solid fa-clock"></i> ${falla.fecha}
+                                </span>
+                            </div>
+
+                            <h3 class="text-2xl font-black text-white uppercase tracking-wide leading-tight mb-1">
+                                ${falla.maquina}
+                            </h3>
+                            <div class="flex flex-wrap items-center gap-3 text-xs font-bold uppercase tracking-widest mb-4">
+                                <span class="text-cyan-400 flex items-center gap-1">
+                                    <i class="fa-solid fa-location-dot"></i> ${falla.ubicacion}
+                                </span>
+                                <span class="text-slate-400 flex items-center gap-1">
+                                    <i class="fa-solid fa-user-gear text-slate-500"></i> REPORTADO POR: <span class="text-slate-200">${falla.supervisor}</span>
+                                </span>
+                            </div>
+
+                            <div class="bg-slate-950/70 p-3.5 rounded-xl border border-slate-800 text-slate-300 text-sm leading-relaxed mb-4">
+                                "${falla.descripcion}"
+                            </div>
+                        </div>
+
+                        <div class="pt-3 border-t border-red-900/40 flex justify-between items-center text-xs text-slate-400">
+                            <span class="flex items-center gap-1 text-red-400 font-bold">
+                                <i class="fa-solid fa-circle-exclamation"></i> PARADA DE PLANTA
+                            </span>
+                            <span class="font-semibold text-slate-300">Estado: Abierta</span>
+                        </div>
+                    `;
+                    gridFallas.appendChild(card);
+                });
+
+            } else {
+                txtCounter.className = "font-digital text-7xl md:text-9xl font-black text-emerald-400 transition-all duration-500";
+                badgeCounterStatus.textContent = "OPERACIÓN NORMAL";
+                badgeCounterStatus.className = "px-3 py-1 rounded-full text-xs font-black uppercase bg-emerald-500/20 text-emerald-400 border border-emerald-500/30";
+                
+                gridFallas.classList.add('hidden');
+                emptyState.classList.remove('hidden');
+            }
+        }
+
+        // SIMULADOR DE FALLAS PARA PRUEBAS
+        function simulateFailure() {
+            const mockMachines = ["Empacadora Principal", "Línea de Llenado 02", "Compresor de Aire #1", "Paletizadora Automática", "Molino Industrial B"];
+            const mockDescs = ["Sobrecalentamiento en motor principal", "Atasco de material en banda transportadora", "Fuga de presión de aire comprimido", "Falla en sensor de presencia de envase"];
+
+            const randomMachine = mockMachines[Math.floor(Math.random() * mockMachines.length)];
+            const randomDesc = mockDescs[Math.floor(Math.random() * mockDescs.length)];
+            const randomId = "F-SIM-" + Math.floor(Math.random() * 900 + 100);
+
+            const newMock = {
+                id: randomId,
+                maquina: randomMachine,
+                ubicacion: 'Área de Producción',
+                descripcion: randomDesc,
+                fecha: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})
+            };
+
+            const updatedList = [...activeFallas, newMock];
+            knownFallaIds.add(randomId);
+            updateUI(updatedList);
+            speakAnnouncement(randomMachine);
+        }
+
+        function clearSimulations() {
+            knownFallaIds.clear();
+            updateUI([]);
+        }
+
+        // MODAL & CONFIGURACIÓN
+        function toggleSettingsModal() {
+            const modal = document.getElementById('modalSettings');
+            modal.classList.toggle('hidden');
+            modal.classList.toggle('flex');
+        }
+
+        function loadSettingsInputs() {
+            document.getElementById('cfgCsvUrl').value = appConfig.csvUrl;
+            document.getElementById('cfgInterval').value = appConfig.intervalSeconds;
+            document.getElementById('cfgVoiceText').value = appConfig.voiceText;
+        }
+
+        function saveSettings() {
+            appConfig.csvUrl = document.getElementById('cfgCsvUrl').value.trim() || DEFAULT_URL;
+            appConfig.intervalSeconds = parseInt(document.getElementById('cfgInterval').value) || 30;
+            appConfig.voiceText = document.getElementById('cfgVoiceText').value;
+            appConfig.selectedVoiceIndex = parseInt(document.getElementById('cfgVoice').value) || 0;
+
+            localStorage.setItem('scada_csv_url', appConfig.csvUrl);
+            localStorage.setItem('scada_interval', appConfig.intervalSeconds);
+            localStorage.setItem('scada_voice_text', appConfig.voiceText);
+            localStorage.setItem('scada_voice_idx', appConfig.selectedVoiceIndex);
+
+            toggleSettingsModal();
+            startPollingLoop();
+            fetchDataMultilayer();
+        }
+    </script>
+</body>
+</html>
